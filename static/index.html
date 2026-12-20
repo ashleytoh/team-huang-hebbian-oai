@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RUA Studio — Telemetry &amp; Control</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/planner.css" />
+    <script
+      src="/static/vendor/livekit-2.26.3/livekit-client.umd.js"
+      integrity="sha384-g+JnYDMRw2v8aUuqGfwPsYxX6Zm+G0OyBebeLZJV60vNdvpbiNvrywpMOVpM5j0b"
+      defer
+    ></script>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <!-- Minimalist Single-Row Header -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="brand-lockup">
+            <span class="brand-dot"></span>
+            <span class="brand-name">RUA Studio</span>
+            <span class="brand-divider">/</span>
+            <span class="brand-meta" id="sdk-mode-badge">SDK</span>
+            <span class="brand-sub mono" id="api-url-label">Connecting…</span>
+          </div>
+        </div>
+
+        <div class="topbar-center">
+          <select id="robot-select" class="clean-select" aria-label="Robot"></select>
+          <select id="arm-select" class="clean-select" aria-label="Arm"></select>
+          <div class="telemetry-meta mono">
+            <span class="status-pill" id="arm-mode-badge">--</span>
+            <button id="health-pill-btn" class="status-pill health-pill-btn" title="Robot &amp; Connection Health Monitor — click to inspect">HEALTH --</button>
+            <span class="meta-item" id="feedback-hz-badge">-- Hz</span>
+            <span class="meta-item" id="revision-badge">rev --</span>
+            <span class="meta-item" id="recording-badge">REC --</span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button class="btn" id="open-planner" aria-controls="tab-planner">Planner</button>
+          <button id="btn-connect-session" class="btn btn-ghost">Connect</button>
+          <button id="btn-enable-arm" class="btn btn-primary" disabled>Enable</button>
+          <button id="btn-disable-arm" class="btn btn-ghost hidden">Disable</button>
+          <button id="btn-disable-now" class="btn btn-warn-ghost hidden" title="Turn torque off immediately where the arm stands">Cut Torque</button>
+          <button id="btn-clear-fault" class="btn btn-warn-ghost hidden">Clear Fault</button>
+          <button id="btn-approve-recovery" class="btn btn-warn-ghost hidden">Approve Recovery</button>
+          <button id="btn-estop" class="btn btn-estop" title="Stop motion immediately and hold (Esc)">
+            <span class="estop-dot"></span>E-STOP
+          </button>
+        </div>
+      </header>
+
+      <!-- Minimalist Alert Strip -->
+      <div id="alert-banner" class="alert-banner hidden" role="status">
+        <span id="alert-banner-text"></span>
+        <button id="alert-banner-close" class="btn-icon" aria-label="Dismiss">&times;</button>
+      </div>
+
+      <!-- Main Workspace -->
+      <main class="workbench">
+        <!-- MAIN FRAME: 3D Twin + Spotlight Camera + Telemetry Strip -->
+        <section class="frame main-frame-panel" aria-label="Main Frame">
+          <div class="section-bar">
+            <div class="section-title">
+              <h2>Main Frame</h2>
+              <span class="status-dot-label" id="stream-status-badge">Connecting</span>
+              <span class="subtle-tag mono" id="controller-kind-badge">--</span>
+            </div>
+            <div class="segmented" role="tablist" aria-label="Main frame view mode">
+              <button class="seg-btn active" data-main-view="split">Split</button>
+              <button class="seg-btn" data-main-view="twin">3D Twin</button>
+              <button class="seg-btn" data-main-view="camera">Camera</button>
+            </div>
+          </div>
+
+          <!-- Hero Viewport -->
+          <div id="main-stage" class="main-stage view-split">
+            <div id="twin-container" class="stage-pane twin-pane">
+              <div id="twin-canvas-host" class="twin-canvas-host"></div>
+              <div class="overlay-top">
+                <span class="overlay-pill" id="twin-renderer-badge">3D Twin</span>
+                <div class="overlay-legend">
+                  <span><i class="dot dot-measured"></i>Measured</span>
+                  <span><i class="dot dot-commanded"></i>Cmd</span>
+                  <span><i class="dot dot-target"></i>Target</span>
+                </div>
+                <button id="btn-reset-view" class="overlay-btn">Reset View</button>
+              </div>
+
+              <!-- Floating Translucent Telemetry Bar -->
+              <div class="hud-strip">
+                <div class="hud-metric">
+                  <span class="hud-k">XYZ</span>
+                  <span class="hud-v mono" id="hud-xyz">--</span>
+                </div>
+                <div class="hud-metric">
+                  <span class="hud-k">Yaw/Dn</span>
+                  <span class="hud-v mono" id="hud-orient">--</span>
+                </div>
+                <div class="hud-metric">
+                  <span class="hud-k">Jaw</span>
+                  <span class="hud-v mono" id="hud-gripper">--</span>
+                </div>
+                <div class="hud-metric">
+                  <span class="hud-k">Cmd</span>
+                  <span class="hud-v mono" id="hud-cmd">Idle</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Spotlight Camera inside Main Frame -->
+            <div id="spotlight-container" class="stage-pane spotlight-pane">
+              <div class="overlay-top">
+                <div class="camera-info">
+                  <select id="spotlight-cam-select" class="overlay-select" aria-label="Active camera"></select>
+                  <span class="status-dot-label" id="livekit-status-badge">--</span>
+                  <span class="mono" id="spotlight-cam-mode">--</span>
+                </div>
+                <div class="overlay-actions ml-auto">
+                  <select id="camera-transport-select" class="overlay-select" title="Camera transport">
+                    <option value="auto" selected>Auto</option>
+                    <option value="livekit">LiveKit</option>
+                    <option value="jpeg">JPEG</option>
+                  </select>
+                  <button id="btn-refresh-cameras" class="overlay-btn" title="Refresh camera feeds">Refresh</button>
+                  <button id="btn-sync" class="overlay-btn" title="Compare three camera capture times">Sync</button>
+                  <button id="btn-spotlight-snap" class="overlay-btn" title="Download snapshot of the active camera">Snap</button>
+                  <button id="btn-spotlight-fs" class="overlay-btn" title="Fullscreen camera">FS</button>
+                  <button id="btn-add-camera" class="overlay-btn accent-text" title="Add remote phone/webcam via LiveKit">+ Cam</button>
+                </div>
+              </div>
+              <div id="spotlight-media-slot" class="spotlight-media-slot" role="group" aria-label="Camera feeds">
+                <div class="empty-state">Waiting for camera streams…</div>
+              </div>
+            </div>
+          </div>
+
+          <section id="plan-slides" aria-label="Sorting slides" aria-roledescription="carousel">
+            <div class="plan-row">
+              <div class="plan-kicker" id="slide-index"></div>
+              <div class="plan-row">
+                <button class="btn btn-xs" id="slide-prev" aria-label="Previous slide">←</button>
+                <button class="btn btn-xs" id="slide-next" aria-label="Next slide">→</button>
+              </div>
+            </div>
+            <h2 id="slide-heading"></h2>
+            <p id="slide-copy"></p>
+            <div id="slide-track" aria-hidden="true"><i></i><i></i><i></i></div>
+          </section>
+          <!-- Minimalist Telemetry Oscilloscope -->
+          <div class="telemetry-strip">
+            <div class="telemetry-toolbar">
+              <div class="segmented subtle-seg">
+                <button class="seg-btn active" data-chart-mode="angles">Angles (°)</button>
+                <button class="seg-btn" data-chart-mode="kinematics">Velocity &amp; Load</button>
+                <button class="seg-btn" data-chart-mode="gripper">Gripper (%)</button>
+              </div>
+              <div class="telemetry-controls">
+                <label class="inline-check"><input type="checkbox" id="chk-show-commanded" checked />Cmd</label>
+                <label class="inline-check"><input type="checkbox" id="chk-show-target" checked />Target</label>
+                <select id="telemetry-window-select" class="clean-select compact" aria-label="Window">
+                  <option value="15">15s</option>
+                  <option value="30" selected>30s</option>
+                  <option value="60">60s</option>
+                </select>
+                <button id="btn-pause-telemetry" class="btn btn-xs btn-ghost">Pause</button>
+              </div>
+            </div>
+            <div class="chart-wrap">
+              <canvas id="telemetry-canvas"></canvas>
+            </div>
+            <div id="telemetry-legend" class="telemetry-legend"></div>
+          </div>
+        </section>
+
+        <!-- RIGHT COLUMN: Motors & Control -->
+        <aside class="right-dock">
+          <!-- MOTOR VALUES & SLIDERS -->
+          <section class="frame control-panel" aria-label="Motor Values and Control">
+            <div class="section-bar">
+              <div class="section-title">
+                <h2>Motors &amp; Control</h2>
+                <span class="status-dot-label" id="compile-status-badge">Ready</span>
+              </div>
+              <div class="segmented" role="tablist" aria-label="Control tabs">
+                <button class="seg-btn" data-control-tab="planner">Planner</button>
+                <button class="seg-btn active" data-control-tab="joints">Joints</button>
+                <button class="seg-btn" data-control-tab="cartesian">Cartesian</button>
+                <button class="seg-btn" data-control-tab="health">Health</button>
+                <button class="seg-btn" data-control-tab="sdk">SDK &amp; Log</button>
+              </div>
+            </div>
+
+            <div id="tab-planner" class="control-tab-body">
+              <div class="plan-row">
+                <h1>Tabletop sorting</h1>
+                <span id="plan-phase" role="status">Ready</span>
+              </div>
+              <form id="plan-form">
+                <label for="plan-goal">Instruction</label>
+                <textarea id="plan-goal" maxlength="800" rows="3" required>Sort loose trash into the numbered cups. Start with the blue cap, then paper or white items, then brown waste.</textarea>
+                <div class="plan-row plan-meta"><span title="A fresh planner thread for each submission" id="plan-model">GPT-6.3 Astra · Extra High</span><span id="plan-camera"></span></div>
+                <fieldset id="plan-cups">
+                  <legend>1 → 3 · left to right overhead</legend>
+                  <div id="cup-selects"></div>
+                </fieldset>
+                <div class="plan-row plan-controls">
+                  <span id="plan-policy">Checking station…</span>
+                  <label id="plan-compare"><input type="checkbox" id="plan-double" checked> Check two frames</label>
+                </div>
+                <label id="plan-arm" hidden><input type="checkbox" id="plan-execute"> I am supervising at the stop control. The arm, sweep area and cups are clear. Authorize motion for this run.</label>
+                <p id="plan-note"></p>
+                <button class="btn" type="submit" id="plan-start" disabled><span id="plan-action">Inspect table</span><span>↗</span></button>
+                <button class="btn" type="button" id="plan-stop" hidden>Stop planner</button>
+                <p id="plan-error" role="alert"></p>
+              </form>
+              <div id="plan-progress"><span>Observe</span><span>Detect</span><span>Execute</span><span>Verify</span></div>
+              <section id="plan-result" hidden>
+                <div class="plan-row"><strong id="plan-frame-label"></strong><span id="plan-coverage"></span></div>
+                <div class="plan-result-grid">
+                  <div id="plan-still"><img id="plan-image" alt="Captured planner frame"><div id="plan-box" hidden></div></div>
+                  <div><strong id="plan-label"></strong><p id="plan-summary"></p></div>
+                </div>
+                <div id="plan-views" hidden>
+                  <figure><img id="plan-wormeye" alt="Low side view of the arm and cup walls"><figcaption>Worm’s-eye · clearance</figcaption></figure>
+                  <figure><img id="plan-wrist" alt="Wrist view of the fingers"><figcaption>Wrist · grip</figcaption></figure>
+                </div>
+                <div id="plan-checks" aria-live="polite"></div>
+                <details id="plan-data" hidden><summary>Policy input</summary><pre id="plan-json"></pre></details>
+              </section>
+              <section class="plan-log">
+                <div class="plan-row"><strong>Run activity</strong><span id="plan-count">0 verified</span></div>
+                <div id="plan-thread" class="mono" hidden></div>
+                <div id="plan-events" aria-live="polite"></div>
+              </section>
+            </div>
+
+            <!-- TAB 1: JOINT SLIDERS -->
+            <div id="tab-joints" class="control-tab-body active">
+              <div class="slider-quickbar">
+                <button id="btn-sync-measured" class="btn btn-xs btn-ghost">Sync</button>
+                <button id="btn-zero-pose" class="btn btn-xs btn-ghost">Zero 0°</button>
+                <button id="btn-rehome-arm" class="btn btn-xs btn-ghost">Rehome</button>
+                <label class="inline-check ml-auto" title="Dispatch move immediately on slider release">
+                  <input type="checkbox" id="chk-auto-follow" checked />
+                  Auto-move
+                </label>
+              </div>
+
+              <div id="joint-sliders-list" class="joint-sliders-list"></div>
+
+              <details class="compact-details">
+                <summary class="mono">
+                  <span>Speed <strong id="speed-limit-readout">60.0 °/s (1.05 rad/s)</strong></span>
+                  <span class="muted">Motion options</span>
+                </summary>
+                <div class="motion-settings-row">
+                  <label class="speed-field">
+                    <input id="slider-speed-limit" type="range" min="10" max="143.2" step="1" value="60" />
+                  </label>
+                  <input id="input-job-purpose" class="clean-input" type="text" placeholder="Purpose / demo label" maxlength="100" />
+                </div>
+              </details>
+
+              <div id="presets-row" class="presets-row"></div>
+
+              <div class="execute-bar">
+                <div id="compile-diagnostic" class="compile-diagnostic"></div>
+                <div class="execute-buttons">
+                  <button id="btn-execute-joints" class="btn btn-primary btn-grow" disabled>Move to Slider Targets</button>
+                  <button id="btn-save-preset" class="btn btn-ghost" title="Save pose preset">Save</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 2: CARTESIAN POSE & INTERACTIVE -->
+            <div id="tab-cartesian" class="control-tab-body">
+              <div class="slider-quickbar">
+                <button id="btn-cart-from-current" class="btn btn-xs btn-ghost">Read Current</button>
+                <button id="btn-cart-preview" class="btn btn-xs btn-ghost">Preview IK</button>
+                <label class="inline-check ml-auto" title="Dispatch pose move immediately on slider release">
+                  <input type="checkbox" id="chk-cart-auto-follow" checked />
+                  Auto-move
+                </label>
+                <label class="inline-check">
+                  <input type="checkbox" id="chk-cart-live-preview" checked />
+                  Live IK
+                </label>
+              </div>
+
+              <div class="cartesian-sliders">
+                <div class="cart-row">
+                  <span class="cart-label">X Forward</span>
+                  <input id="cart-x" type="range" min="-350" max="420" step="1" value="250" />
+                  <input id="cart-x-num" type="number" class="num-input mono" step="1" value="250" />
+                </div>
+                <div class="cart-row">
+                  <span class="cart-label">Y Left</span>
+                  <input id="cart-y" type="range" min="-350" max="350" step="1" value="0" />
+                  <input id="cart-y-num" type="number" class="num-input mono" step="1" value="0" />
+                </div>
+                <div class="cart-row">
+                  <span class="cart-label">Z Up</span>
+                  <input id="cart-z" type="range" min="-10" max="420" step="1" value="160" />
+                  <input id="cart-z-num" type="number" class="num-input mono" step="1" value="160" />
+                </div>
+                <div class="cart-row">
+                  <span class="cart-label">Approach</span>
+                  <select id="cart-approach" class="clean-select compact">
+                    <option value="solver">Solver</option>
+                    <option value="down">Down (-Z)</option>
+                    <option value="forward">Forward (+X)</option>
+                    <option value="current">Current</option>
+                  </select>
+                  <span class="cart-label">Yaw</span>
+                  <input id="cart-yaw" type="range" min="0" max="359" step="1" value="0" />
+                  <span class="mono muted" id="cart-yaw-val">0°</span>
+                </div>
+              </div>
+
+              <div id="ik-preview-status" class="ik-preview-status">Adjust XYZ to preview IK reachability without moving motors.</div>
+
+              <div class="execute-bar">
+                <div class="execute-buttons">
+                  <button id="btn-move-pose" class="btn btn-primary btn-grow" disabled>Move to Pose</button>
+                  <button id="btn-interactive-toggle" class="btn btn-ghost" disabled>Interactive Follow</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 3: HEALTH & AUTO-HEAL MONITOR -->
+            <div id="tab-health" class="control-tab-body">
+              <div class="health-summary-card">
+                <div class="health-summary-top">
+                  <span class="status-pill" id="health-overall-badge">--</span>
+                  <span class="health-summary-text" id="health-summary-text">Waiting for watchdog…</span>
+                  <div class="health-actions">
+                    <button id="btn-health-check" class="btn btn-xs btn-ghost">Check</button>
+                    <button id="btn-health-autofix" class="btn btn-xs btn-primary">Auto-Fix</button>
+                    <button id="btn-health-escalate" class="btn btn-xs btn-ghost" title="Hand over unresolved issue to a new agent handoff thread">Agent Handoff</button>
+                  </div>
+                </div>
+                <div class="health-summary-meta mono" id="health-meta-line">Watchdog -- · Auto-fixes: 0</div>
+                <div class="health-handoff-line mono" id="health-handoff-line">Agent handoff ready</div>
+              </div>
+
+              <div id="health-checks-grid" class="health-checks-grid"></div>
+
+              <p class="hidden" id="health-recovery-lock">Automatic recovery is off. This server will not restore power or clear faults automatically.</p>
+              <div class="health-toggles">
+                <label class="inline-check" title="Automatically connect on startup and keep RUA session alive without clicking Connect">
+                  <input type="checkbox" id="chk-heal-autoconnect" checked />
+                  Always stay connected
+                </label>
+                <label class="inline-check" title="Reconnect RUA session immediately if dropped by controller blip">
+                  <input type="checkbox" id="chk-heal-session" checked />
+                  Auto-reconnect session
+                </label>
+                <label class="inline-check" title="Restart stalled SSE telemetry stream and refresh expired auth tokens">
+                  <input type="checkbox" id="chk-heal-streams" checked />
+                  Auto-heal streams &amp; auth
+                </label>
+                <label class="inline-check" title="Clear transient communication faults once feedback is fresh (never overrides physical recovery)">
+                  <input type="checkbox" id="chk-heal-faults" checked />
+                  Auto-clear safe faults
+                </label>
+                <label class="inline-check" title="Restore arm holding torque after a transient hiccup if arm was previously powered">
+                  <input type="checkbox" id="chk-heal-restore-power" checked />
+                  Auto-restore holding power
+                </label>
+                <label class="inline-check" title="Always enable arm torque automatically even if disabled">
+                  <input type="checkbox" id="chk-heal-enable" />
+                  Always auto-enable arm
+                </label>
+                <label class="inline-check" title="Automatically hand over to an agent when continuous retries fail to restore health">
+                  <input type="checkbox" id="chk-heal-agent" checked />
+                  Auto-escalate to Agent
+                </label>
+              </div>
+
+              <div class="event-log-header">
+                <span>Health &amp; Auto-Fix Report Log</span>
+                <span class="muted mono" id="health-log-count">0</span>
+              </div>
+              <div id="health-log" class="event-log health-log mono"></div>
+              <div class="health-note-row">
+                <input id="input-health-note" class="clean-input" type="text" placeholder="Write health / maintenance note in app…" maxlength="160" />
+                <button id="btn-health-note" class="btn btn-xs btn-ghost">Log Note</button>
+              </div>
+            </div>
+
+            <!-- TAB 4: RUA SDK & LOGS -->
+            <div id="tab-sdk" class="control-tab-body">
+              <div id="sdk-diagnostics-grid" class="sdk-diagnostics-grid"></div>
+              <div class="sdk-snippet-box">
+                <div class="sdk-snippet-header">
+                  <span>Python RUA SDK Snippet</span>
+                  <button id="btn-copy-snippet" class="btn btn-xs btn-ghost">Copy</button>
+                </div>
+                <pre id="sdk-snippet-pre" class="mono"></pre>
+              </div>
+              <div class="event-log-header">
+                <span>Event Log</span>
+                <button id="btn-clear-log" class="btn btn-xs btn-ghost">Clear</button>
+              </div>
+              <div id="event-log" class="event-log mono"></div>
+            </div>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <!-- Add Camera Modal -->
+    <div id="modal-add-camera" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-cam-title">
+      <div class="modal modal-cam">
+        <div class="modal-header">
+          <h3 id="modal-cam-title">Add Timestamped Camera</h3>
+          <button id="btn-close-cam-modal" class="btn-icon" aria-label="Close">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p class="muted">
+            Uses RUA’s camera invite &amp; publish-only token with our custom
+            <strong>livekit-cameras</strong> publisher (1280×720 · 15 fps · UTC-synced LiveKit timestamps &amp; frame IDs).
+          </p>
+          <div id="publisher-status-strip" class="publisher-status-strip mono">Checking HTTPS publisher &amp; UTC clock…</div>
+          <div class="cam-preset-row" role="group" aria-label="Station camera presets">
+            <button type="button" class="btn btn-xs btn-ghost cam-preset-btn" data-cam-preset="overhead">
+              <span>overhead</span><span class="cam-preset-meta mono" id="preset-status-overhead"></span>
+            </button>
+            <button type="button" class="btn btn-xs btn-ghost cam-preset-btn" data-cam-preset="wormeye">
+              <span>wormeye</span><span class="cam-preset-meta mono" id="preset-status-wormeye"></span>
+            </button>
+          </div>
+          <div class="modal-form-row">
+            <input id="input-cam-label" class="clean-input mono" type="text" placeholder="overhead, wormeye, or custom_name" maxlength="40" autocapitalize="none" autocomplete="off" spellcheck="false" />
+            <button id="btn-create-invite" class="btn btn-primary">Create Invite</button>
+          </div>
+          <div id="invite-replace-warn" class="invite-warn hidden"></div>
+          <div id="invite-result" class="invite-result hidden">
+            <div id="invite-qr" class="invite-qr"></div>
+            <div class="invite-details">
+              <div class="invite-head-line">
+                <span>Feed: <strong id="invite-name" class="mono"></strong></span>
+                <span id="invite-expiry" class="muted mono"></span>
+              </div>
+              <div id="invite-spec" class="muted mono">1280×720 · 15 fps · TS + Frame ID</div>
+              <div class="invite-actions">
+                <button type="button" id="btn-copy-invite" class="btn btn-xs btn-primary">Copy phone link</button>
+                <a id="invite-local-link" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-ghost">Open on this Mac</a>
+                <a id="invite-open-link" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-ghost">Open HTTPS</a>
+              </div>
+              <div class="invite-url-row">
+                <input id="invite-url" type="password" readonly autocomplete="off" class="mono clean-input" aria-label="Private invite URL" />
+                <button type="button" id="btn-toggle-invite-url" class="btn btn-xs btn-ghost">Reveal</button>
+              </div>
+              <span id="invite-copy-status" class="muted" role="status"></span>
+              <span class="muted invite-privacy">
+                Private 1-hour bearer link (token stays in URL fragment and is stripped on load). Cleared when you close this dialog.
+              </span>
+              <details id="invite-tls-details" class="invite-details-box">
+                <summary>Phone HTTPS certificate &amp; fallback</summary>
+                <div class="invite-tls-body">
+                  <div id="invite-tls-note" class="muted"></div>
+                  <div id="invite-tls-fp" class="mono invite-fp"></div>
+                  <div class="invite-actions">
+                    <a id="invite-ca-link" class="btn btn-xs btn-ghost hidden" download="rua-cam-ca.crt">Download local CA cert</a>
+                    <a id="invite-upstream-link" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-ghost hidden">Legacy Hebbian page (no TS)</a>
+                  </div>
+                </div>
+              </details>
+            </div>
+          </div>
+          <div id="invite-error" class="error-text hidden"></div>
+        </div>
+      </div>
+    </div>
+
+    <dialog id="camera-sync" aria-labelledby="sync-title">
+      <form method="dialog"><button class="overlay-btn" autofocus>Close</button></form>
+      <h2 id="sync-title">Camera sync · Singapore time</h2>
+      <p id="sync-clock" class="mono sync-subline"></p>
+      <p id="sync-result"></p>
+      <div id="sync-frames"></div>
+      <div class="sync-actions">
+        <button class="overlay-btn" id="sync-freeze">Calibrate delay</button>
+        <button class="overlay-btn" id="sync-apply" hidden>Apply event</button>
+        <button class="overlay-btn" id="sync-reset" disabled>Reset delays</button>
+      </div>
+      <p id="sync-backend" class="mono sync-subline"></p>
+      <p id="sync-guide"></p>
+      <p>Preview only · 50 ms matching target. Genuine publisher-side timestamps (software-stamped, not hardware-triggered exposure) are prioritized automatically; otherwise Option B falls back to local arrival timing. Estimated or local times are never written to robot-facing capture headers.</p>
+    </dialog>
+    <script type="module" src="/static/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,131 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Camera sync · isolated checks</title>
+<h1>Camera timing checks</h1>
+<pre id="log"></pre>
+<script type="module">
+import {matchFrames, matchSourcePair, eventDelays, videoTime, jpegTime, isGenuineSourceFrame} from './camera-sync.js';
+import {filterClockSamples, formatSgtMs} from './cam/clock-sync.js';
+import {readRoomSettings, createRoomConnectionClaims} from './cam/room-connection.js';
+import {liveKitServerUrl} from './cam/livekit-url.js';
+import {orientedFrameSize} from './cam/phone-orientation.js';
+
+const log = document.querySelector('#log');
+function check(value, name) {
+  log.textContent += (value ? 'PASS ' : 'FAIL ') + name + '\n';
+  if (!value) throw new Error(name);
+}
+
+// --- Original Option B checks ---
+const event = [1070, 1220, 1020];
+const offsets = eventDelays(event);
+check(String(offsets) === '50,200,0', 'delay direction and reference');
+check(!eventDelays([1, 2, 1100]) && !eventDelays([1, NaN, 3]), 'invalid calibration refused');
+const queues = event.map((start, i) => Array.from({length: 12}, (_, n) => ({
+  local: start + n * 66, n, capture: i === 2 ? 1700000000000 + n * 66 : null,
+})).filter(f => f.local <= 1650));
+const raw = matchFrames(queues, 1650);
+check(!raw.reported && raw.span <= 50 && new Set(raw.frames.map(f => f.n)).size > 1, 'small local spread can hide physical delay');
+const adjusted = matchFrames(queues, 1650, offsets);
+check(!adjusted.reported && adjusted.span === 0 && adjusted.frames.every(f => f.n === 6), 'compensated match selects same event on all three views');
+check(!matchFrames(queues, 2450) && !matchFrames([[], queues[1], queues[2]], 1650), 'stalled and missing feed rejected');
+check(!matchFrames([[{local:1400}], [{local:1500}], [{local:1500}]], 1550, [0,900,0]), 'no overlap during buffer warmup');
+const all = [500,600,700].map(local => [{local, capture: 1700000000000}]);
+check(matchFrames(all, 720).reported && matchFrames(all, 720).span === 0, 'all timestamped feeds retain source clock');
+check(videoTime({}, {}, 999).ms === null && jpegTime(null) === null, 'absent metadata stays absent');
+check(jpegTime('1797743212214978000') === 1797743212214.978, 'Unix ns conversion');
+const lk = videoTime({lookupFrameMetadata:()=>({userTimestamp:1797743212214978n, frameId: 42})}, {rtpTimestamp:0}, 0);
+check(lk.ms === 1797743212214.978 && lk.isSource === true && lk.id === 42, 'LiveKit microseconds, frameId and RTP zero');
+const est = videoTime({}, {captureTime:100}, 900);
+check(est.source === 'WebRTC estimate' && est.isSource === false, 'estimate distinguished from publisher time');
+
+// --- New source-priority & fallback checks ---
+const allWithDelays = matchFrames(all, 720, [50, 200, 0]);
+check(allWithDelays.reported && allWithDelays.mode === 'source' && allWithDelays.span === 0, 'genuine source timestamps override Option B delays');
+
+const mixedEst = [
+  [{local: 600, capture: 1700000000000, source: 'LiveKit', isSource: true}],
+  [{local: 610, capture: 1700000000005, source: 'WebRTC estimate', isSource: false}],
+  [{local: 620, capture: 1700000000010, source: 'LiveKit', isSource: true}],
+];
+const mixedRes = matchFrames(mixedEst, 650, [0, 10, 20]);
+check(!mixedRes.reported && mixedRes.mode === 'calibrated_local' && !isGenuineSourceFrame(mixedEst[1][0]), 'WebRTC estimate never treated as genuine source clock');
+const pair = matchSourcePair(mixedEst[0], mixedEst[2], 650);
+check(pair && pair.span === 10, 'pairwise source skew works during partial rollout');
+
+const diverged = [
+  [{local: 600, capture: 1700000000000, isSource: true}],
+  [{local: 605, capture: 1700000000900, isSource: true}],
+  [{local: 610, capture: 1700000000000, isSource: true}],
+];
+const divRes = matchFrames(diverged, 650);
+check(divRes && !divRes.reported && divRes.fallbackReason === 'source_clocks_diverged' && divRes.sourceSkewMs === 900, 'diverged source clocks flagged and fall back cleanly');
+
+// --- Clock sync filter & SGT formatting ---
+const filt = filterClockSamples([
+  {offsetMs: 100, rttMs: 400, serverSynced: true, serverUncertaintyMs: 5, reference: 'time.google.com'},
+  {offsetMs: 3.0, rttMs: 4.0, serverSynced: true, serverUncertaintyMs: 5, reference: 'time.google.com'},
+  {offsetMs: 3.4, rttMs: 5.0, serverSynced: true, serverUncertaintyMs: 5, reference: 'time.google.com'},
+  {offsetMs: 2.8, rttMs: 6.0, serverSynced: true, serverUncertaintyMs: 5, reference: 'time.google.com'},
+]);
+check(filt && filt.offsetMs === 3.0 && filt.minRttMs === 4.0 && filt.utcVerified === true && filt.baseUncertaintyMs < 8, 'clock filter rejects high-RTT outlier');
+check(formatSgtMs(Date.UTC(2026, 11, 20, 5, 45, 0, 123)) === '13:45:00.123 SGT', 'SGT UTC+8 formatting');
+
+// --- Publisher URL / JWT / orientation checks ---
+check(liveKitServerUrl('wss://example.livekit.cloud').protocol === 'wss:', 'wss allowed');
+let badUrl = false;
+try { liveKitServerUrl('ws://example.com'); } catch { badUrl = true; }
+check(badUrl, 'non-loopback ws rejected');
+const b64 = obj => btoa(JSON.stringify(obj)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const fakeJwt = `${b64({alg:'HS256'})}.${b64({sub:'overhead',exp:1900000000,video:{room:'r1',canPublish:true,canPublishSources:['camera'],canSubscribe:false}})}.sig`;
+const rs = readRoomSettings('wss://example.livekit.cloud', fakeJwt, '', 'abcdef123456');
+check(rs.token.identity === 'overhead' && rs.token.canStream && !rs.token.canView && rs.reportKey === 'abcdef123456', 'JWT grants parsed correctly');
+const claim = createRoomConnectionClaims();
+const rel = claim(rs);
+check(typeof rel === 'function' && claim(rs) === undefined, 'duplicate participant claim blocked');
+rel();
+check(typeof claim(rs) === 'function', 'released claim reusable');
+check(orientedFrameSize(1280, 720, '90').width === 720 && orientedFrameSize(1280, 720, '180').width === 1280, 'orientedFrameSize');
+
+// --- Cross-verify fm-synced.worker.js LKTS trailer against stock livekit-client.fm.worker.js ---
+async function testWorkerInterop() {
+  const synced = new Worker('/cam/fm-synced.worker.js');
+  const stock = new Worker('/static/vendor/livekit-2.26.3/livekit-client.fm.worker.js');
+  try {
+    synced.postMessage({kind: 'clockSync', data: {offsetUs: 125000, uncertaintyUs: 5000, synced: true, utcVerified: true, mode: 'utc_sntp', step: true}});
+    const beforeUs = BigInt(Math.round((performance.timeOrigin + performance.now()) * 1000)) + 125000n;
+    const encIn = new TransformStream();
+    const encOut = new TransformStream();
+    synced.postMessage({kind: 'encode', data: {readableStream: encIn.readable, writableStream: encOut.writable, packetTrailer: {timestamp: true, frameId: true}}}, [encIn.readable, encOut.writable]);
+    const writer = encIn.writable.getWriter();
+    const reader = encOut.readable.getReader();
+    const payload = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    await writer.write({data: payload.buffer.slice(0), timestamp: 90000});
+    const {value: stamped} = await reader.read();
+    const afterUs = BigInt(Math.round((performance.timeOrigin + performance.now()) * 1000)) + 125000n;
+    check(stamped.data.byteLength === payload.byteLength + 21, 'LKTS trailer adds exact 21 bytes (ts+id+len+magic)');
+
+    const metaPromise = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('stock worker decode timeout')), 3000);
+      stock.onmessage = e => {
+        if (e.data?.kind === 'metadata') { clearTimeout(t); resolve(e.data.data); }
+      };
+    });
+    const decIn = new TransformStream();
+    const decOut = new TransformStream();
+    stock.postMessage({kind: 'decode', data: {readableStream: decIn.readable, writableStream: decOut.writable, trackId: 't1', hasPacketTrailer: true}}, [decIn.readable, decOut.writable]);
+    await decIn.writable.getWriter().write({data: stamped.data, timestamp: 90000});
+    const {value: stripped} = await decOut.readable.getReader().read();
+    const decoded = await metaPromise;
+    const outBytes = Array.from(new Uint8Array(stripped.data));
+    check(outBytes.join(',') === '1,2,3,4,5,6,7,8', 'stock LiveKit worker strips LKTS trailer cleanly');
+    check(decoded.metadata.frameId === 1 && decoded.rtpTimestamp === 90000, 'stock LiveKit worker reads frameId=1');
+    check(decoded.metadata.userTimestamp >= beforeUs - 5000n && decoded.metadata.userTimestamp <= afterUs + 5000n, 'stock LiveKit worker reads UTC-offset userTimestamp');
+  } finally {
+    synced.terminate();
+    stock.terminate();
+  }
+}
+await testWorkerInterop();
+log.textContent += 'ALL CHECKS PASSED\n';
+</script>

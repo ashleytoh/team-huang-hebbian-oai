@@ -1,0 +1,42 @@
+# Secrets, credentials, and IDE/agent artifacts
+.env
+.env.*
+!.env.example
+.gemini/
+.tls/
+*.pem
+*.key
+*.crt
+*.p12
+*.log
+
+# Extracted autonomy module archives
+*.tar.gz
+*.tgz
+*.zip
+
+# Observation & recording outputs
+obs/
+observations/
+*.jpg
+*.jpeg
+*.png
+*.mcap
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node / TypeScript
+node_modules/
+dist/
+
+# macOS
+.DS_Store
+
+# Runtime studio health logs
+health_log.json
+health_log.tmp
+studio.log

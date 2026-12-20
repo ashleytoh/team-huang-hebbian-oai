@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light dark" />
+    <title>RUA Camera Publisher — Timestamped LiveKit</title>
+    <link rel="icon" type="image/svg+xml" href="/cam/hebbian-logo.svg" />
+    <link rel="stylesheet" href="/cam/styles.css" />
+    <script src="/static/vendor/livekit-2.26.3/livekit-client.umd.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <img src="/cam/hebbian-logo.svg" alt="" width="28" height="28" />
+        <div class="brand-text">
+          <strong>LiveKit Cameras</strong>
+          <span class="brand-sub">RUA · Timestamped</span>
+        </div>
+      </div>
+      <nav class="nav-tabs" aria-label="Camera tools">
+        <a href="#view=publish" class="nav-tab" data-view="publish">Stream</a>
+        <a href="#view=room" class="nav-tab" data-view="room">Viewer</a>
+        <a href="#view=setup" class="nav-tab" data-view="setup">Setup</a>
+      </nav>
+      <button type="button" id="btn-theme" class="icon-btn" aria-label="Toggle color theme" title="Toggle theme">Theme</button>
+    </header>
+
+    <div id="insecure-banner" class="banner banner-warn" role="alert" hidden>
+      Camera access requires a secure origin (HTTPS or localhost). Open the HTTPS QR/link from RUA Studio (+ Cam).
+    </div>
+
+    <main class="shell">
+      <!-- STREAM VIEW -->
+      <section id="view-publish" class="panel" hidden>
+        <div id="publish-needs-setup" class="card empty-card" hidden>
+          <h1>Browser camera</h1>
+          <p id="publish-needs-setup-msg" class="muted">
+            Scan a QR code from RUA Studio (+ Cam) or save a LiveKit URL and publishing token in Setup.
+          </p>
+          <a href="#view=setup" class="btn btn-primary btn-block">Open setup</a>
+        </div>
+
+        <div id="publish-ready" class="stack" hidden>
+          <header class="view-header">
+            <div>
+              <h1>Browser camera</h1>
+              <p class="meta-line">
+                Camera: <strong id="cam-identity" class="mono">--</strong>
+                <span class="sep">·</span>
+                <span id="cam-expiry" class="mono muted">--</span>
+              </p>
+            </div>
+            <span id="cam-badge" class="badge">Offline</span>
+          </header>
+
+          <p class="muted intro">
+            720p · 15 fps · video only · no simulcast. Keep this page open and the device unlocked while streaming.
+          </p>
+
+          <div id="preview-box" class="picture">
+            <video id="cam-preview" autoplay muted playsinline aria-label="Camera preview"></video>
+            <p id="preview-placeholder" class="preview-placeholder">Camera preview</p>
+            <div class="preview-hud mono" id="preview-hud" hidden>
+              <span id="hud-sgt">--</span>
+              <span id="hud-fid">#--</span>
+            </div>
+          </div>
+
+          <p id="cam-status" class="status-line" role="status">Ready to stream.</p>
+
+          <div class="action-row">
+            <button type="button" id="btn-stream" class="btn btn-primary btn-block">Start streaming</button>
+            <button type="button" id="btn-retry-now" class="btn btn-ghost" hidden>Retry now</button>
+          </div>
+
+          <div class="controls-grid">
+            <label class="field">
+              <span>Video orientation</span>
+              <select id="select-orientation" class="input">
+                <option value="automatic" selected>Automatic (direct camera)</option>
+                <option value="0">0°</option>
+                <option value="90">90°</option>
+                <option value="180">180°</option>
+                <option value="270">270°</option>
+              </select>
+            </label>
+
+            <label class="field" id="field-device" hidden>
+              <span>Camera lens</span>
+              <select id="select-device" class="input"></select>
+            </label>
+
+            <label class="field field-wide" id="field-zoom" hidden>
+              <span>Zoom <strong id="zoom-value" class="mono">1.0×</strong></span>
+              <input id="input-zoom" type="range" />
+            </label>
+
+            <label class="check-row field-wide">
+              <input type="checkbox" id="chk-autoreconnect" checked />
+              <span>Automatically reconnect on network drops (stops if another device takes this camera name)</span>
+            </label>
+          </div>
+
+          <p id="orientation-note" class="note note-warn" hidden>
+            Manual rotation routes frames through a canvas: keep this tab visible. Timestamps are reported as canvas post-encode, not direct camera capture.
+          </p>
+
+          <!-- CLOCK SYNC & METADATA CARDS -->
+          <div class="info-grid">
+            <section class="card" aria-label="UTC clock synchronization">
+              <div class="card-head">
+                <h2>Clock sync · SGT</h2>
+                <span id="clock-badge" class="badge">Syncing…</span>
+              </div>
+              <div id="clock-sgt" class="big-clock mono">--:--:--.--- SGT</div>
+              <dl class="kv mono">
+                <div><dt>Offset</dt><dd id="clock-offset">--</dd></div>
+                <div><dt>Uncertainty</dt><dd id="clock-unc">--</dd></div>
+                <div><dt>Min RTT / Jitter</dt><dd id="clock-rtt">--</dd></div>
+                <div><dt>Reference</dt><dd id="clock-ref">--</dd></div>
+              </dl>
+              <div class="card-foot">
+                <button type="button" id="btn-resync" class="btn btn-xs btn-ghost">Re-sync clock</button>
+                <span id="clock-note" class="muted small"></span>
+              </div>
+            </section>
+
+            <section class="card" aria-label="Per-frame metadata">
+              <div class="card-head">
+                <h2>Frame metadata</h2>
+                <span id="meta-badge" class="badge">Checking…</span>
+              </div>
+              <dl class="kv mono">
+                <div><dt>Transform API</dt><dd id="meta-api">--</dd></div>
+                <div><dt>Timestamp basis</dt><dd id="meta-basis">--</dd></div>
+                <div><dt>Last frame (SGT)</dt><dd id="meta-last-ts">--</dd></div>
+                <div><dt>Frame ID / Count</dt><dd id="meta-frame-id">--</dd></div>
+                <div><dt>Stream</dt><dd id="meta-stream">--</dd></div>
+                <div><dt>Encode / Reconn.</dt><dd id="meta-encode">--</dd></div>
+              </dl>
+              <p class="muted small" id="meta-disclaimer">
+                Publisher-side software timestamps (not hardware-triggered sensor exposure). LiveKit strips trailers automatically for older subscribers.
+              </p>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- ROOM VIEWER VIEW -->
+      <section id="view-room" class="panel panel-wide" hidden>
+        <div id="viewer-needs-setup" class="card empty-card" hidden>
+          <h1>Room cameras</h1>
+          <p id="viewer-needs-setup-msg" class="muted">
+            Add a token with subscription permission in Setup to watch room feeds.
+          </p>
+          <a href="#view=setup" class="btn btn-primary btn-block">Open setup</a>
+        </div>
+
+        <div id="viewer-ready" class="stack" hidden>
+          <header class="view-header">
+            <div>
+              <h1>Room cameras</h1>
+              <p class="muted">Inspect published feeds and their LiveKit frame timestamps in Singapore time.</p>
+            </div>
+            <span id="viewer-badge" class="badge">Offline</span>
+          </header>
+          <button type="button" id="btn-viewer-toggle" class="btn btn-primary btn-block viewer-btn">Join room</button>
+          <div id="viewer-grid" class="feed-grid"></div>
+          <p id="viewer-status" class="status-line" role="status">Ready to join.</p>
+        </div>
+      </section>
+
+      <!-- SETUP VIEW -->
+      <section id="view-setup" class="panel" hidden>
+        <div class="card stack">
+          <header class="view-header">
+            <div>
+              <h1 id="setup-heading">Room setup</h1>
+              <p class="muted">Credentials stay in memory only and are removed from the URL immediately.</p>
+            </div>
+          </header>
+          <form id="setup-form" class="stack" aria-labelledby="setup-heading">
+            <label class="field">
+              <span>LiveKit server URL</span>
+              <input id="setup-server-url" name="serverUrl" type="url" class="input mono"
+                     placeholder="wss://your-project.livekit.cloud"
+                     autocapitalize="none" autocorrect="off" spellcheck="false" required />
+            </label>
+            <label class="field">
+              <span>Connection token (private)</span>
+              <input id="setup-token" name="token" type="password" class="input mono"
+                     autocomplete="off" spellcheck="false" required />
+              <small class="muted">Camera-only publish token from RUA Studio (+ Cam). Never stored on disk.</small>
+            </label>
+            <label class="field">
+              <span>Separate viewer token (optional)</span>
+              <input id="setup-viewer-token" name="viewerToken" type="password" class="input mono"
+                     autocomplete="off" spellcheck="false" />
+              <small class="muted">Use a different participant identity to watch while streaming.</small>
+            </label>
+            <div class="action-row">
+              <button type="submit" class="btn btn-primary btn-block">Save connection</button>
+              <button type="button" id="btn-forget" class="btn btn-ghost" hidden>Forget</button>
+            </div>
+            <p id="setup-error" class="status-line error-text" role="status" tabindex="-1"></p>
+          </form>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer muted small">
+      Based on <a href="https://github.com/Hebbian-Robotics/livekit-cameras" target="_blank" rel="noopener noreferrer">Hebbian-Robotics/livekit-cameras</a> (MIT) ·
+      <a href="/cam/LICENSE" target="_blank" rel="noopener noreferrer">License</a> ·
+      <a href="/cam/UPSTREAM.md" target="_blank" rel="noopener noreferrer">Changes</a>
+    </footer>
+
+    <script type="module" src="/cam/app.js"></script>
+  </body>
+</html>
